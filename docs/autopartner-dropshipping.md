@@ -1,4 +1,4 @@
-# AxDrive × Auto Partner — rekonesans integracji (2026-12-16)
+# Częstuj × Auto Partner — rekonesans integracji (2026-12-16)
 
 ## Co potwierdzono w OFICJALNYCH źródłach Auto Partner SA
 
@@ -25,7 +25,7 @@ Zgodne relacje integratorów (PartsManager, retailhub, ZYNQ — strony tych firm
 - Zamówienie do AP = pozycje (kod towaru + ilość) + adres kupującego + etykieta kurierska A6 generowana po stronie sprzedawcy.
 - Status wysyłki odpytywany cyklicznie (u PartsManager co godzinę).
 
-Traktujemy to jako hipotezę roboczą warstwy integracji — do potwierdzenia w umowie właściciela. Warstwa w `cloudflare/` jest zbudowana pod ten kształt, ale **nie udaje połączenia**: bez danych dostępowych pokazuje uczciwy stan `autopartner_unconfigured`, a zamówienia kolejkuje lokalnie.
+Traktujemy to jako hipotezę roboczą warstwy integracji — do potwierdzenia w umowie właściciela. Warstwa sklepu Częstuj w `cloudflare/` (nazwa techniczna: axdrive) jest zbudowana pod ten kształt, ale **nie udaje połączenia**: bez danych dostępowych pokazuje uczciwy stan `autopartner_unconfigured`, a zamówienia kolejkuje lokalnie.
 
 ## Co blokuje właściciel (blokada zewnętrzna)
 

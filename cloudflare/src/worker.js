@@ -1,6 +1,9 @@
 /**
- * AxDrive — sklep dropshippingowy ekosystemu LUMEN, oparty o ofertę
+ * Częstuj — sklep dropshippingowy ekosystemu LUMEN, oparty o ofertę
  * Auto Partner SA. Cloudflare Worker + D1 + R2.
+ * Marka sklepu: Częstuj (decyzja właściciela 2026-12-16, domena
+ * docelowa czestuj.pl). Nazwa techniczna aplikacji, Workera i bazy
+ * pozostaje „axdrive" jako historia projektu (jak @radar/* w CORE).
  *
  * Zasady (właściciel, MEMORY.md): zero atrap — brak konfiguracji to
  * nazwany stan (autopartner_unconfigured / core_unconfigured /
@@ -16,14 +19,17 @@
  * zamówienia są uczciwie kolejkowane w D1.
  */
 
-export const APP_VERSION = '0.1.0-axdrive-dropshipping';
+export const APP_VERSION = '0.2.0-czestuj';
 
-/** Tożsamość AxDrive — dopisana do rejestru rodziny (lustro zasad
- * IDENTITY_REGISTRY z CORE: kontrast WCAG ≥ 4,5:1, ikona + etykieta). */
-export const IDENTITY_AXDRIVE = {
-  id: 'AXDRIVE',
-  namePl: 'AxDrive — części samochodowe (dropshipping Auto Partner)',
-  nameEn: 'AxDrive — auto parts (Auto Partner dropshipping)',
+/** Tożsamość sklepu — dopisana do rejestru rodziny (lustro zasad
+ * IDENTITY_REGISTRY z CORE: kontrast WCAG ≥ 4,5:1, ikona + etykieta).
+ * Marka: Częstuj (2026-12-16; wcześniej AxDrive). Kolory i ikona
+ * bez zmian: grafit i limonka, ⬢. */
+export const IDENTITY_CZESTUJ = {
+  id: 'CZESTUJ',
+  namePl: 'Częstuj — części samochodowe (dropshipping Auto Partner)',
+  nameEn: 'Częstuj — auto parts (Auto Partner dropshipping)',
+  brandPl: 'Częstuj', brandEn: 'Czestuj', domainPl: 'czestuj.pl',
   familyPl: 'Grafit i limonka', familyEn: 'Graphite & lime', icon: '⬢',
   accentLight: '#3f6212', accentDark: '#a3e635',
   softLight: 'rgba(63, 98, 18, 0.1)', softDark: 'rgba(163, 230, 53, 0.14)',
@@ -321,14 +327,14 @@ async function handleApi(req, env, url) {
     if (!env.CORE_API_KEY) {
       return json({ success: true, data: {
         state: 'core_unconfigured',
-        reply: 'Czat z CORE nie jest jeszcze podłączony w AxDrive (brak klucza aplikacji CORE na Workerze). Skorzystaj z aplikacji CORE: https://core.axelgadomski.workers.dev',
+        reply: 'Czat z CORE nie jest jeszcze podłączony w sklepie Częstuj (brak klucza aplikacji CORE na Workerze). Skorzystaj z aplikacji CORE: https://core.axelgadomski.workers.dev',
       } });
     }
     const body = await req.json().catch(() => ({}));
     const r = await fetch('https://core.axelgadomski.workers.dev/v1/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.CORE_API_KEY}` },
-      body: JSON.stringify({ message: String(body.message || ''), app: 'axdrive' }),
+      body: JSON.stringify({ message: String(body.message || ''), app: 'czestuj' }),
     }).catch(() => null);
     if (!r || !r.ok) return err('CORE_UNREACHABLE', 'CORE chwilowo nieosiągalne.', 502);
     const data = await r.json().catch(() => ({}));
@@ -341,8 +347,8 @@ async function handleApi(req, env, url) {
 /* ---------------- Warstwa prezentacji (rodzina LUMEN) -------------- */
 export const CLIENT_JS = `
 const $ = (s) => document.querySelector(s);
-const cart = JSON.parse(localStorage.getItem('axdrive_cart') || '[]');
-function saveCart(){ localStorage.setItem('axdrive_cart', JSON.stringify(cart)); renderCart(); }
+const cart = JSON.parse(localStorage.getItem('czestuj_cart') || localStorage.getItem('axdrive_cart') || '[]');
+function saveCart(){ localStorage.setItem('czestuj_cart', JSON.stringify(cart)); renderCart(); }
 function money(g){ return (g/100).toFixed(2).replace('.', ',') + ' zł'; }
 async function loadProducts(){
   const q = encodeURIComponent($('#q').value || '');
@@ -411,11 +417,11 @@ document.addEventListener('DOMContentLoaded', () => {
 `;
 
 function pageShell(title, body) {
-  const idn = IDENTITY_AXDRIVE;
+  const idn = IDENTITY_CZESTUJ;
   return `<!doctype html>
 <html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} — AxDrive</title>
+<title>${title} — Częstuj</title>
 <style>
 :root{ --acc:${idn.accentLight}; --soft:${idn.softLight}; --bg:#f6f7f9; --panel:#fff; --line:#c9d2de; --txt:#131720; --mut:#4d5665; }
 @media (prefers-color-scheme: dark){ :root{ --acc:${idn.accentDark}; --soft:${idn.softDark}; --bg:#0b0e13; --panel:#12161d; --line:#2b3648; --txt:#eef3f9; --mut:#a9b6c6; } }
@@ -441,8 +447,8 @@ a{color:var(--acc)}
 
 function storefrontPage(state) {
   const body = `
-<header><span class="logo">${IDENTITY_AXDRIVE.icon}</span>
-<div><h1>AxDrive</h1><div class="tag">Części samochodowe · dropshipping Auto Partner · rodzina LUMEN</div></div>
+<header><span class="logo">${IDENTITY_CZESTUJ.icon}</span>
+<div><h1>Częstuj</h1><div class="tag">Części samochodowe — częstuj się · dropshipping Auto Partner · rodzina LUMEN</div></div>
 <span style="margin-left:auto" class="tag">Koszyk: <b id="cart-count">0</b></span></header>
 <main>
 <div class="bar"><input id="q" type="search" placeholder="Szukaj części: nazwa, marka, kod AP, EAN…"><button id="search-btn">Szukaj</button></div>
@@ -464,14 +470,14 @@ Stan kanału AP: <b>${state.autopartner}</b>. ${state.autopartner_note}</p>
 <div id="chat-log"></div>
 <form id="chat-form" style="display:flex;gap:.5rem"><input id="chat-input" placeholder="Np. dobierz klocki do mojego auta…"><button>Wyślij</button></form></div>
 <button id="chat-toggle">◉ CORE</button>
-<footer>AxDrive · ekosystem LUMEN · <a href="https://core.axelgadomski.workers.dev/applink">AppLink — jedno konto ekosystemu</a> · <a href="/admin">Panel właściciela</a></footer>
+<footer>Częstuj · ekosystem LUMEN · <a href="https://core.axelgadomski.workers.dev/applink">AppLink — jedno konto ekosystemu</a> · <a href="/admin">Panel właściciela</a></footer>
 <script>${CLIENT_JS}</script>`;
   return pageShell('Sklep', body);
 }
 
 function adminPage() {
   const body = `
-<header><span class="logo">${IDENTITY_AXDRIVE.icon}</span><div><h1>AxDrive — panel właściciela</h1>
+<header><span class="logo">${IDENTITY_CZESTUJ.icon}</span><div><h1>Częstuj — panel właściciela</h1>
 <div class="tag">Integracja Auto Partner, marża, feed, kolejka zamówień</div></div></header>
 <main>
 <section class="panel"><h2>Dostęp</h2>
@@ -524,7 +530,7 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === '/healthz') {
-        return json({ ok: true, app: 'axdrive', version: APP_VERSION, integration: integrationState(env) });
+        return json({ ok: true, app: 'czestuj', version: APP_VERSION, integration: integrationState(env) });
       }
       if (url.pathname.startsWith('/api/')) return await handleApi(req, env, url);
       if (url.pathname === '/' || url.pathname === '/index.html') {

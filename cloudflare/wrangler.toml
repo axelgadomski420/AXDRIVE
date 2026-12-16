@@ -1,4 +1,4 @@
-name = "axdrive"
+name = "axdrive" # nazwa techniczna Workera; marka sklepu: Częstuj (czestuj.pl)
 main = "src/worker.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
@@ -6,7 +6,7 @@ workers_dev = true
 # Wartości ID uzupełnia skrypt deployu po utworzeniu zasobów.
 [[d1_databases]]
 binding = "DB"
-database_name = "axdrive"
+database_name = "axdrive" # nazwa techniczna Workera; marka sklepu: Częstuj (czestuj.pl)
 database_id = "460f5619-62a2-43d3-a7ea-7f214a0661f0"
 
 [[r2_buckets]]
@@ -14,7 +14,7 @@ binding = "FILES"
 bucket_name = "axdrive-files"
 
 [vars]
-APP_VERSION = "0.1.0-axdrive-dropshipping"
+APP_VERSION = "0.2.0-czestuj"
 
 # Sekrety (ustawia właściciel przez panel Cloudflare, nigdy w repo):
 #   ADMIN_TOKEN        — dostęp do panelu właściciela

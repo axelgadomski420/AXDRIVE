@@ -2,24 +2,26 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import worker, {
-  APP_VERSION, CLIENT_JS, IDENTITY_AXDRIVE, contrastRatio,
+  APP_VERSION, CLIENT_JS, IDENTITY_CZESTUJ, contrastRatio,
   salePriceGrosze, formatPln, parseFeed, parseMoneyToGrosze,
   validateOrder, integrationState,
 } from '../src/worker.js';
 
-test('wersja i tożsamość AxDrive obecne', () => {
-  assert.ok(APP_VERSION.includes('axdrive'));
-  assert.equal(IDENTITY_AXDRIVE.id, 'AXDRIVE');
-  assert.equal(IDENTITY_AXDRIVE.icon, '⬢');
+test('wersja i tożsamość Częstuj obecne', () => {
+  assert.ok(APP_VERSION.includes('czestuj'));
+  assert.equal(IDENTITY_CZESTUJ.id, 'CZESTUJ');
+  assert.equal(IDENTITY_CZESTUJ.brandPl, 'Częstuj');
+  assert.equal(IDENTITY_CZESTUJ.domainPl, 'czestuj.pl');
+  assert.equal(IDENTITY_CZESTUJ.icon, '⬢');
 });
 
 test('kontrast tożsamości ≥ 4,5:1 (kontrakt rejestru rodziny)', () => {
-  assert.ok(contrastRatio(IDENTITY_AXDRIVE.accentLight, '#f6f7f9') >= 4.5,
-    `light: ${contrastRatio(IDENTITY_AXDRIVE.accentLight, '#f6f7f9')}`);
-  assert.ok(contrastRatio(IDENTITY_AXDRIVE.accentLight, '#ffffff') >= 4.5);
-  assert.ok(contrastRatio(IDENTITY_AXDRIVE.accentDark, '#0a0c10') >= 4.5,
-    `dark: ${contrastRatio(IDENTITY_AXDRIVE.accentDark, '#0a0c10')}`);
-  assert.ok(contrastRatio(IDENTITY_AXDRIVE.accentDark, '#000000') >= 4.5);
+  assert.ok(contrastRatio(IDENTITY_CZESTUJ.accentLight, '#f6f7f9') >= 4.5,
+    `light: ${contrastRatio(IDENTITY_CZESTUJ.accentLight, '#f6f7f9')}`);
+  assert.ok(contrastRatio(IDENTITY_CZESTUJ.accentLight, '#ffffff') >= 4.5);
+  assert.ok(contrastRatio(IDENTITY_CZESTUJ.accentDark, '#0a0c10') >= 4.5,
+    `dark: ${contrastRatio(IDENTITY_CZESTUJ.accentDark, '#0a0c10')}`);
+  assert.ok(contrastRatio(IDENTITY_CZESTUJ.accentDark, '#000000') >= 4.5);
 });
 
 test('cena sprzedaży: marża i VAT deterministycznie w groszach', () => {
@@ -99,6 +101,6 @@ test('healthz odpowiada bez bazy (stan integracji)', async () => {
   const res = await worker.fetch(new Request('https://x/healthz'), {});
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.app, 'axdrive');
+  assert.equal(j.app, 'czestuj');
   assert.equal(j.integration.autopartner, 'autopartner_unconfigured');
 });

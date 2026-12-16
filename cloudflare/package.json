@@ -1,1 +1,1 @@
-{"description":"AxDrive — sklep dropshippingowy Auto Partner na Cloudflare (Worker + D1 + R2)","name":"axdrive-cloudflare","private":true,"scripts":{"test":"node --test test/axdrive.test.mjs"},"type":"module","version":"0.1.0"}
+{"description":"Częstuj — sklep dropshippingowy Auto Partner na Cloudflare (Worker + D1 + R2); nazwa techniczna: axdrive","name":"axdrive-cloudflare","private":true,"scripts":{"test":"node --test test/axdrive.test.mjs"},"type":"module","version":"0.2.0"}
