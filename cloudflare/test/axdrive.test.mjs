@@ -8,6 +8,8 @@ import worker, {
   availableFromMirror, availableOwn, splitReservation, parseDbTime,
   feedAgeHours, isFeedStale, docNumber, validateReturn,
   RETURN_REASONS, RETURN_CONDITIONS, RETURN_DECISIONS,
+  newAccessToken, sha256Hex, humanOrderStatus, queueReason,
+  ordersExportCsv, RETURN_STATUS_PL,
 } from '../src/worker.js';
 
 test('wersja i tożsamość STORE obecne (decyzja właściciela 2026-12-16 15:40)', () => {
@@ -385,4 +387,233 @@ test('PAY: zamówienie ze Stripe = oczekuje_platnosci + adres Checkout', async (
     assert.ok(db.calls.some((c) => c.sql.includes('stripe_session_id') && c.args[0] === 'cs_test_123'),
       'brak zapisu id sesji Stripe przy zamówieniu');
   } finally { globalThis.fetch = realFetch; }
+});
+
+// ── Przyrost 0.7.0-store-klient (audyt braków 2026-12-18) ──────────
+// Status zamówienia po tokenie, zwroty klienta, filtry katalogu,
+// SEO, eksport SALDO, kolejka właściciela z powodami.
+
+test('KL: token statusu = 64 znaki hex; w bazie tylko SHA-256', async () => {
+  const t1 = newAccessToken();
+  const t2 = newAccessToken();
+  assert.match(t1, /^[0-9a-f]{64}$/);
+  assert.notEqual(t1, t2);
+  // Znany wektor SHA-256 dla pustego ciągu.
+  assert.equal(await sha256Hex(''),
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  const h = await sha256Hex(t1);
+  assert.match(h, /^[0-9a-f]{64}$/);
+  assert.notEqual(h, t1);
+});
+
+test('KL: ludzkie statusy zamówienia nie obiecują wysyłki bez kanału AP', () => {
+  const st = integrationState({});
+  const q = humanOrderStatus({ status: 'queued_autopartner_unconfigured', payment_status: 'nie_dotyczy' }, st);
+  assert.ok(q.label.includes('czeka na realizację'));
+  assert.ok(q.note.includes('nie zostało jeszcze przekazane do wysyłki'));
+  const p = humanOrderStatus({ status: 'oczekuje_platnosci', payment_status: 'oczekuje' }, st);
+  assert.equal(p.label, 'Oczekuje na płatność');
+  const e = humanOrderStatus({ status: 'oczekuje_platnosci', payment_status: 'sesja_wygasla' }, st);
+  assert.equal(e.label, 'Płatność niedokończona');
+  assert.equal(RETURN_STATUS_PL.zgloszony.includes('czeka na przyjęcie'), true);
+});
+
+test('KL: kolejka właściciela nazywa powód i brakującą integrację', () => {
+  const st = integrationState({});
+  const ap = queueReason({ status: 'queued_autopartner_unconfigured', payment_status: 'nie_dotyczy' }, st);
+  assert.equal(ap.code, 'czeka_na_kanal_autopartner');
+  assert.ok(ap.missing.includes('AP_WS_PASSWORD'));
+  assert.ok(ap.reason_pl.includes('Auto Partner'));
+  const pay = queueReason({ status: 'oczekuje_platnosci', payment_status: 'oczekuje' }, st);
+  assert.equal(pay.code, 'czeka_na_platnosc_klienta');
+  assert.deepEqual(pay.missing, []);
+  const exp = queueReason({ status: 'oczekuje_platnosci', payment_status: 'sesja_wygasla' }, st);
+  assert.equal(exp.code, 'sesja_platnosci_wygasla');
+  // Stan spoza kolejki (np. historyczny) nie dostaje powodu.
+  assert.equal(queueReason({ status: 'zrealizowane', payment_status: 'oplacona' }, st), null);
+});
+
+test('KL: eksport CSV pod SALDO — nagłówek, kwoty grosze/PLN, pozycje, escaping', () => {
+  const csv = ordersExportCsv([{
+    id: 5, created_at: '2026-12-18 05:00:00', buyer_name: 'Jan; Kowalski',
+    buyer_email: 'jan@example.com', buyer_phone: '600700800',
+    status: 'queued_autopartner_unconfigured', payment_status: 'nie_dotyczy',
+    total_grosze: 30750,
+    items: [{ ap_code: 'AP-001', qty: 2, price_grosze: 15375 }],
+  }]);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith('id;data;kupujacy;email;telefon;status;status_platnosci;suma_brutto_grosze;suma_brutto_pln;pozycje'));
+  assert.ok(lines[1].includes('"Jan; Kowalski"'), 'średnik w nazwie musi być cytowany');
+  assert.ok(lines[1].includes(';30750;307,50;'));
+  assert.ok(lines[1].includes('AP-001 x2 x153,75'));
+});
+
+// Atrapa D1 pod status/kolejkę/eksport: rozpoznaje zapytania po SQL.
+function clientFakeDb({ order = null, items = [], returns = [], orders = [] } = {}) {
+  return {
+    prepare(sql) {
+      const stmt = {
+        _args: [],
+        bind(...args) { stmt._args = args; return stmt; },
+        async first() {
+          if (sql.includes('FROM settings')) return null;
+          if (sql.includes('COUNT(*) AS n FROM products')) return { n: 0 };
+          if (sql.includes('MAX(feed_imported_at)')) return { last_feed: null };
+          if (sql.includes('FROM orders')) return order;
+          return null;
+        },
+        async all() {
+          if (sql.includes("status IN ('oczekuje_platnosci'")) return { results: orders };
+          if (sql.includes('FROM order_items')) return { results: items };
+          if (sql.includes('FROM returns')) return { results: returns };
+          if (sql.includes('FROM orders')) return { results: orders };
+          return { results: [] };
+        },
+        async run() { return { success: true }; },
+      };
+      return stmt;
+    },
+  };
+}
+
+test('KL: status zamówienia po tokenie — poprawny przechodzi, zły i brakujący nie', async () => {
+  const token = newAccessToken();
+  const order = {
+    id: 7, created_at: '2026-12-18 05:00:00', status: 'queued_autopartner_unconfigured',
+    payment_status: 'nie_dotyczy', total_grosze: 15375, access_token_hash: await sha256Hex(token),
+    buyer_email: 'jan@example.com', buyer_phone: '600700800', street: 'Polna 1',
+  };
+  const env = { DB: clientFakeDb({ order, items: [{ ap_code: 'AP-001', name: 'Klocki', qty: 1, price_grosze: 15375 }] }) };
+  const ip = { 'cf-connecting-ip': '203.0.113.41' };
+  const ok = await worker.fetch(getReq(`/api/orders/7/status?t=${token}`, ip), env);
+  assert.equal(ok.status, 200);
+  const j = await ok.json();
+  assert.equal(j.data.order_id, 7);
+  assert.equal(j.data.total_label, '153,75 zł');
+  assert.equal(j.data.items.length, 1);
+  assert.ok(j.data.status_label.includes('czeka na realizację'));
+  assert.ok(!('buyer_phone' in j.data) && !('street' in j.data), 'status nie ujawnia adresu ani telefonu');
+  const bad = await worker.fetch(getReq('/api/orders/7/status?t=zly-token', ip), env);
+  assert.equal(bad.status, 403);
+  const none = await worker.fetch(getReq('/api/orders/7/status', ip), env);
+  assert.equal(none.status, 403);
+  const ghost = await worker.fetch(getReq(`/api/orders/99/status?t=${token}`, ip),
+    { DB: clientFakeDb({ order: null }) });
+  assert.equal(ghost.status, 403);
+});
+
+test('KL: strona statusu SSR — bez tokenu formularz, z tokenem status i zwroty', async () => {
+  const token = newAccessToken();
+  const order = {
+    id: 7, created_at: '2026-12-18 05:00:00', status: 'queued_autopartner_unconfigured',
+    payment_status: 'nie_dotyczy', total_grosze: 15375, access_token_hash: await sha256Hex(token),
+  };
+  const env = { DB: clientFakeDb({
+    order,
+    items: [{ ap_code: 'AP-001', name: 'Klocki', qty: 1, price_grosze: 15375 }],
+    returns: [{ id: 3, kind: 'zwrot', reason: 'odstapienie_14_dni', status: 'zgloszony', created_at: '2026-12-18 06:00:00', received_at: null }],
+  }) };
+  const form = await worker.fetch(getReq('/zamowienie/7'), env);
+  assert.equal(form.status, 200);
+  assert.ok((await form.text()).includes('Token statusu zamówienia'));
+  const page = await worker.fetch(getReq(`/zamowienie/7?t=${token}`), env);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('Status zamówienia #7'));
+  assert.ok(html.includes('Klocki'));
+  assert.ok(html.includes('Zgłoszone — czeka na przyjęcie'), 'status zwrotu po ludzku');
+  assert.ok(html.includes('adres zwrotów') || html.includes('Adres, na który odsyłasz'),
+    'uczciwy komunikat o adresie zwrotów do uzupełnienia');
+});
+
+test('KL: kolejka panelu zwraca tylko oczekujące, z powodami i licznikami', async () => {
+  const orders = [
+    { id: 1, created_at: '2026-12-18 05:00:00', buyer_email: 'a@x.pl', total_grosze: 100, status: 'queued_autopartner_unconfigured', payment_status: 'nie_dotyczy' },
+    { id: 2, created_at: '2026-12-18 05:10:00', buyer_email: 'b@x.pl', total_grosze: 200, status: 'oczekuje_platnosci', payment_status: 'oczekuje' },
+  ];
+  const env = { DB: clientFakeDb({ orders }), ADMIN_TOKEN: 'tok' };
+  const res = await worker.fetch(getReq('/api/admin/queue', { 'x-admin-token': 'tok' }), env);
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.data.total, 2);
+  assert.equal(j.data.counts.czeka_na_kanal_autopartner, 1);
+  assert.equal(j.data.counts.czeka_na_platnosc_klienta, 1);
+  assert.ok(j.data.queue[0].missing.includes('AP_CLIENT_NO'));
+});
+
+test('KL: eksport panelu — CSV z załącznikiem i walidacja dat', async () => {
+  const orders = [{
+    id: 5, created_at: '2026-12-18 05:00:00', buyer_name: 'Jan Kowalski',
+    buyer_email: 'jan@example.com', buyer_phone: '600700800',
+    status: 'queued_autopartner_unconfigured', payment_status: 'nie_dotyczy', total_grosze: 15375,
+  }];
+  const items = [{ order_id: 5, ap_code: 'AP-001', name: 'Klocki', qty: 1, price_grosze: 15375 }];
+  const env = { DB: clientFakeDb({ orders, items }), ADMIN_TOKEN: 'tok' };
+  const res = await worker.fetch(getReq('/api/admin/export/orders?from=2026-12-01&to=2026-12-31', { 'x-admin-token': 'tok' }), env);
+  assert.equal(res.status, 200);
+  assert.ok((res.headers.get('content-type') || '').includes('text/csv'));
+  assert.ok((res.headers.get('content-disposition') || '').includes('store-zamowienia'));
+  const body = await res.text();
+  assert.ok(body.includes('AP-001 x1 x153,75'));
+  const badDate = await worker.fetch(getReq('/api/admin/export/orders?from=18-12-2026', { 'x-admin-token': 'tok' }), env);
+  assert.equal(badDate.status, 422);
+});
+
+test('KL: robots.txt i sitemap.xml z katalogu (pusty katalog = tylko strony statyczne)', async () => {
+  const robots = await worker.fetch(getReq('/robots.txt'), { DB: clientFakeDb() });
+  assert.equal(robots.status, 200);
+  const rtext = await robots.text();
+  assert.ok(rtext.includes('Sitemap:') && rtext.includes('/sitemap.xml'));
+  assert.ok(rtext.includes('Disallow: /admin'));
+  const sm = await worker.fetch(getReq('/sitemap.xml'), { DB: clientFakeDb() });
+  assert.equal(sm.status, 200);
+  const xml = await sm.text();
+  assert.ok(xml.includes('<urlset'));
+  assert.ok(xml.includes('/regulamin'));
+  assert.ok(!xml.includes('/produkt/'), 'pusty katalog nie wymyśla produktów w sitemapie');
+});
+
+test('KL: filtry katalogu (marka, sort, tylko dostępne) przechodzą bramkę API', async () => {
+  const env = { DB: clientFakeDb() };
+  const res = await worker.fetch(getReq('/api/products?brand=MaXgear&sort=price_asc&available=1'), env);
+  assert.equal(res.status, 200);
+  const j = await res.json();
+  assert.equal(j.success, true);
+  assert.equal(j.data.pagination.total, 0);
+  const brands = await worker.fetch(getReq('/api/brands'), env);
+  assert.equal(brands.status, 200);
+  assert.deepEqual((await brands.json()).data, []);
+});
+
+test('KL: zamówienie zwraca token statusu raz, w bazie ląduje tylko hash', async () => {
+  const firstCalls = [];
+  const db = {
+    prepare(sql) {
+      const stmt = {
+        _args: [],
+        bind(...args) { stmt._args = args; return stmt; },
+        async first() {
+          firstCalls.push({ sql, args: stmt._args });
+          if (sql.includes('INSERT INTO orders')) return { id: 42 };
+          if (sql.includes('INSERT INTO reservations')) return { id: 7 };
+          if (sql.includes('FROM products')) return PRODUCT_ROW;
+          return null;
+        },
+        async all() { return { results: [] }; },
+        async run() { return { success: true }; },
+      };
+      return stmt;
+    },
+  };
+  const res = await worker.fetch(orderReq(), { DB: db });
+  assert.equal(res.status, 201);
+  const j = await res.json();
+  assert.match(j.data.access_token, /^[0-9a-f]{64}$/);
+  assert.ok(j.data.status_url.includes(j.data.access_token));
+  const ins = firstCalls.find((c) => c.sql.includes('INSERT INTO orders'));
+  const hashArg = ins.args[ins.args.length - 1];
+  assert.match(String(hashArg), /^[0-9a-f]{64}$/);
+  assert.notEqual(hashArg, j.data.access_token, 'w bazie hash, nie token');
+  assert.equal(hashArg, await sha256Hex(j.data.access_token));
 });

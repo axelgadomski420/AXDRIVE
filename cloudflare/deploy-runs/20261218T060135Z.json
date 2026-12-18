@@ -1,0 +1,110 @@
+{
+  "run_id": "20261218T060135Z",
+  "mode": "deploy",
+  "started_at": "2026-12-18T06:01:35Z",
+  "migrations_applied": [
+    "0005_order_access.sql"
+  ],
+  "verify": [
+    {
+      "name": "healthz: 200, ok, app=store, wersja",
+      "ok": true,
+      "detail": "HTTP 200, app='store', version='0.7.0-store-klient'"
+    },
+    {
+      "name": "strona główna: 200 + marka STORE",
+      "ok": true,
+      "detail": "HTTP 200, marka=jest"
+    },
+    {
+      "name": "nagłówki bezpieczeństwa (komplet 6)",
+      "ok": true,
+      "detail": "wszystkie obecne"
+    },
+    {
+      "name": "katalog /api/products: koperta i lista",
+      "ok": true,
+      "detail": "HTTP 200, produktów=0"
+    },
+    {
+      "name": "panel admina: błędny token odrzucony",
+      "ok": true,
+      "detail": "503 — ADMIN_TOKEN nieskonfigurowany, panel zamknięty"
+    },
+    {
+      "name": "schemat D1 po migracjach (sonda)",
+      "ok": true,
+      "detail": "komplet"
+    }
+  ],
+  "preflight": {
+    "git_dirty_tracked": [],
+    "git_untracked_count": 0,
+    "tests": "exit=0, pass=40, fail=0",
+    "secret_hits": [],
+    "versions": {
+      "worker.js": "0.7.0-store-klient",
+      "wrangler.toml": "0.7.0-store-klient",
+      "deploy_via_connector.py": "0.7.0-store-klient",
+      "package.json": "0.7.0"
+    },
+    "version": "0.7.0-store-klient",
+    "fingerprint": "abf850991f455524e6edb4dbc9332ce442edb1096106c9158b6993ab14846d59"
+  },
+  "version": "0.7.0-store-klient",
+  "fingerprint": "abf850991f455524e6edb4dbc9332ce442edb1096106c9158b6993ab14846d59",
+  "migration_plan": [
+    {
+      "name": "0001_init.sql",
+      "applied": true,
+      "missing": [],
+      "in_ledger": false,
+      "checksum": "c0afb772fc9b3bafb3a349e80438347798928f036e8bbfbe6ef20b68d5ad6cf1"
+    },
+    {
+      "name": "0002_warehouse.sql",
+      "applied": true,
+      "missing": [],
+      "in_ledger": false,
+      "checksum": "1b2681b01f75f467989e2503df310e087908c62ffa5e3e994fa7c3162eb91862"
+    },
+    {
+      "name": "0003_security_events.sql",
+      "applied": true,
+      "missing": [],
+      "in_ledger": false,
+      "checksum": "161b2892c89b4318c7a6ecb25be59b217019e4a4dff9a0469087aa3012a64823"
+    },
+    {
+      "name": "0004_payments.sql",
+      "applied": true,
+      "missing": [],
+      "in_ledger": false,
+      "checksum": "b35b09f47b12784dc29d6dc3fca6398baafe2ed38fb852712ae9a47a1b5f94a4"
+    },
+    {
+      "name": "0005_order_access.sql",
+      "applied": false,
+      "missing": [
+        "indeks idx_orders_access_token",
+        "kolumna orders.access_token_hash"
+      ],
+      "in_ledger": false,
+      "checksum": "693c5adadb64b637bd42e74d079575fc23e721c4a82ea234104d9c0460981b44"
+    }
+  ],
+  "snapshot": {
+    "deployment_id": "141e9e13-6e3f-4c58-a1d4-d4bade4b51f9",
+    "versions": [
+      {
+        "version_id": "fd8dc6ce-5756-4f09-87e5-851baf1bd9da",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-12-18T04:49:27.221577Z"
+  },
+  "result": "success",
+  "git": "PUSH NIEUDANY: fatal: could not read Username for 'https://github.com': No such device or address",
+  "finished_at": "2026-12-18T06:17:47Z",
+  "duration_s": 971.6
+}

@@ -14,7 +14,7 @@ binding = "FILES"
 bucket_name = "axdrive-files"
 
 [vars]
-APP_VERSION = "0.6.0-store-produkcja"
+APP_VERSION = "0.7.0-store-klient"
 
 # Sekrety (ustawia właściciel przez panel Cloudflare, nigdy w repo):
 #   ADMIN_TOKEN         — dostęp do panelu właściciela

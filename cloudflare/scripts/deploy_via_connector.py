@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BUNDLE = os.path.join(ROOT, "src", "worker.js")
 MIGRATIONS_DIR = os.path.join(ROOT, "migrations")
-APP_VERSION = "0.6.0-store-produkcja"
+APP_VERSION = "0.7.0-store-klient"
 STATE = os.path.join(ROOT, "deploy-state.json")
 CHUNK = 110_000
 

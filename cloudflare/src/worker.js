@@ -27,7 +27,7 @@
  * stanu, strefa zwrotów), raport uzgodnienia feed vs księga.
  */
 
-export const APP_VERSION = '0.6.0-store-produkcja';
+export const APP_VERSION = '0.7.0-store-klient';
 
 /** Tożsamość sklepu — dopisana do rejestru rodziny (lustro zasad
  * IDENTITY_REGISTRY z CORE: kontrast WCAG ≥ 4,5:1, ikona + etykieta).
@@ -267,6 +267,111 @@ export function integrationState(env) {
   };
 }
 
+/* ---------------- Status zamówienia dla klienta (przyrost 0.7.0) --- */
+/* Klient bez konta sprawdza status zamówienia linkiem z tokenem.
+ * Token (256 bitów entropii) powstaje przy zamówieniu i jest zwracany
+ * klientowi RAZ (w odpowiedzi i w adresach powrotu ze Stripe); w D1
+ * trzymamy wyłącznie jego SHA-256 (migracja 0005) — wyciek bazy nie
+ * daje dostępu do statusów. Zero atrap: zamówień sprzed przyrostu
+ * (bez hasha) link nie obsłuży i strona mówi to wprost. */
+export function newAccessToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+/** Ludzkie wyjaśnienie statusu zamówienia (deterministyczne, ze stanu
+ *  integracji — nigdy nie obiecuje wysyłki, której nie ma). */
+export function humanOrderStatus(order, state) {
+  const pay = order.payment_status || 'nie_dotyczy';
+  // Anomalie płatności mają pierwszeństwo przed statusem ogólnym:
+  // wygasła sesja przy statusie oczekuje_platnosci to konkret, nie ogól.
+  if (pay === 'sesja_wygasla') {
+    return { label: 'Płatność niedokończona',
+      note: 'Sesja płatności wygasła, zanim płatność została dokończona. Zamówienie nie jest opłacone; sklep może się skontaktować w sprawie dalszych kroków.' };
+  }
+  if (pay === 'blad_sesji') {
+    return { label: 'Problem z rozpoczęciem płatności',
+      note: 'Nie udało się rozpocząć płatności online. Zamówienie jest zapisane — sklep skontaktuje się w sprawie płatności.' };
+  }
+  if (order.status === 'oczekuje_platnosci') {
+    return { label: 'Oczekuje na płatność',
+      note: 'Zamówienie powstało, ale nie jest jeszcze opłacone. Aktywuje się dopiero po potwierdzeniu płatności przez Stripe — sam powrót na stronę niczego nie aktywuje.' };
+  }
+  if (order.status === 'queued_for_autopartner') {
+    return { label: pay === 'oplacona' ? 'Opłacone — w kolejce do realizacji' : 'W kolejce do realizacji',
+      note: 'Zamówienie jest w kolejce do realizacji przez kanał Auto Partner.' };
+  }
+  if (order.status === 'queued_autopartner_unconfigured') {
+    return { label: pay === 'oplacona' ? 'Opłacone — czeka na realizację' : 'Przyjęte — czeka na realizację',
+      note: state && state.autopartner === 'configured'
+        ? 'Zamówienie czeka w kolejce realizacji.'
+        : 'Sklep przyjął zamówienie lokalnie. Kanał realizacji Auto Partner nie jest jeszcze aktywny po stronie sklepu (umowa/dane dostępowe), więc zamówienie czeka w kolejce i nie zostało jeszcze przekazane do wysyłki.' };
+  }
+  return { label: order.status, note: '' };
+}
+/** Powód oczekiwania zamówienia w kolejce właściciela: nazwany,
+ *  z listą brakujących integracji/sekretów — nic nie jest ukrywane
+ *  pod ogólnym „w realizacji". Zwraca null dla stanów nieoczekujących. */
+export function queueReason(order, state) {
+  const pay = order.payment_status || 'nie_dotyczy';
+  // Jak w humanOrderStatus: anomalie płatności przed statusem ogólnym.
+  if (pay === 'sesja_wygasla') {
+    return { code: 'sesja_platnosci_wygasla',
+      reason_pl: 'Sesja Stripe wygasła bez płatności. Do decyzji: ponowić kontakt z klientem albo zamknąć zamówienie.',
+      missing: [] };
+  }
+  if (pay === 'blad_sesji') {
+    return { code: 'blad_sesji_stripe',
+      reason_pl: 'Utworzenie sesji Stripe się nie udało — sprawdź sekret STRIPE_SECRET_KEY i status Stripe.',
+      missing: state.payments === 'stripe_configured' ? [] : ['STRIPE_SECRET_KEY'] };
+  }
+  if (order.status === 'oczekuje_platnosci') {
+    return { code: 'czeka_na_platnosc_klienta',
+      reason_pl: 'Klient nie dokończył płatności — zamówienie aktywuje zweryfikowany webhook Stripe.',
+      missing: [] };
+  }
+  if (order.status === 'queued_autopartner_unconfigured') {
+    return { code: 'czeka_na_kanal_autopartner',
+      reason_pl: 'Zamówienie czeka na kanał Auto Partner: brak umowy dropshippingowej i danych dostępowych (sekrety AP_CLIENT_NO, AP_WS_PASSWORD).',
+      missing: ['umowa Auto Partner', 'AP_CLIENT_NO', 'AP_WS_PASSWORD'] };
+  }
+  if (order.status === 'queued_for_autopartner') {
+    return { code: 'w_kolejce_do_autopartner',
+      reason_pl: 'W kolejce do przekazania kanałem Auto Partner (kanał skonfigurowany).',
+      missing: [] };
+  }
+  return null;
+}
+/** Status zgłoszenia zwrotu/reklamacji po ludzku. */
+export const RETURN_STATUS_PL = {
+  zgloszony: 'Zgłoszone — czeka na przyjęcie towaru przez sklep',
+  przyjety: 'Towar przyjęty — trwa ocena stanu i decyzja',
+  zamkniety: 'Zamknięte',
+  rozpatrzony: 'Rozpatrzone',
+};
+/** Eksport księgowy zamówień pod SALDO: CSV z separatorem `;`
+ *  (polski Excel), kwoty w groszach i w złotych, pozycje w jednym
+ *  polu „kod AP × szt. × cena". Czysta funkcja — testowana. */
+export function ordersExportCsv(orders) {
+  const esc = (v) => {
+    const s = String(v ?? '');
+    return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = ['id', 'data', 'kupujacy', 'email', 'telefon', 'status', 'status_platnosci',
+    'suma_brutto_grosze', 'suma_brutto_pln', 'pozycje'].join(';');
+  const lines = orders.map((o) => [
+    o.id, o.created_at, o.buyer_name, o.buyer_email, o.buyer_phone, o.status,
+    o.payment_status || 'nie_dotyczy', o.total_grosze,
+    (Number(o.total_grosze) / 100).toFixed(2).replace('.', ','),
+    (o.items || []).map((i) => `${i.ap_code} x${i.qty} x${(Number(i.price_grosze) / 100).toFixed(2).replace('.', ',')}`).join(', '),
+  ].map(esc).join(';'));
+  return [head, ...lines].join('\n') + '\n';
+}
+
 /* ---------------- D1: ustawienia ---------------------------------- */
 async function getSettings(db) {
   const row = await db.prepare(
@@ -444,8 +549,8 @@ async function createCheckoutSession(env, order, lines, origin) {
   const params = {
     mode: 'payment',
     customer_email: order.buyer_email,
-    success_url: `${origin}/?platnosc=powrot&zamowienie=${order.id}`,
-    cancel_url: `${origin}/?platnosc=anulowana&zamowienie=${order.id}`,
+    success_url: `${origin}/zamowienie/${order.id}?t=${order.access_token || ''}&platnosc=powrot`,
+    cancel_url: `${origin}/zamowienie/${order.id}?t=${order.access_token || ''}&platnosc=anulowana`,
     metadata: { order_id: String(order.id), app: 'store' },
     payment_intent_data: { metadata: { order_id: String(order.id), app: 'store' } },
     line_items: lines.map((l) => ({
@@ -534,6 +639,14 @@ async function handleApi(req, env, url) {
       return err('RATE_LIMITED', 'Za dużo żądań. Spróbuj ponownie za chwilę.', 429);
     }
   }
+  // Strona statusu po tokenie: token ma 256 bitów entropii, ale limit
+  // prób i tak domykamy (zgadywanie i enumeracja numerów zamówień).
+  if (req.method === 'GET' && /^\/api\/orders\/\d+\/status$/.test(path)) {
+    if (rlHit(`status:${clientIp(req)}`, 120)) {
+      await logSecurity(env, 'rate_limited', path);
+      return err('RATE_LIMITED', 'Za dużo żądań. Spróbuj ponownie za chwilę.', 429);
+    }
+  }
 
   /* ----- webhook Stripe: jedyna droga aktywacji opłaconego zamówienia.
    * Podpis HMAC obowiązkowy; kwota zdarzenia musi zgadzać się z kwotą
@@ -577,6 +690,9 @@ async function handleApi(req, env, url) {
     await expireReservations(db);
     const q = (url.searchParams.get('search') || '').trim();
     const cat = (url.searchParams.get('category') || '').trim();
+    const brand = (url.searchParams.get('brand') || '').trim();
+    const onlyAvailable = url.searchParams.get('available') === '1';
+    const sort = (url.searchParams.get('sort') || 'name').trim();
     const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '24', 10) || 24));
     let where = `WHERE active = 1 AND (stock > 0 OR ap_code IN
@@ -584,9 +700,27 @@ async function handleApi(req, env, url) {
     const binds = [];
     if (q) { where += ' AND (name LIKE ? OR brand LIKE ? OR ap_code LIKE ? OR ean LIKE ?)'; binds.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
     if (cat) { where += ' AND category = ?'; binds.push(cat); }
+    if (brand) { where += ' AND brand = ?'; binds.push(brand); }
+    if (onlyAvailable) {
+      // Dokładna dostępność już w SQL (lustro − aktywne rezerwacje −
+      // bufor > 0) ALBO stan własny netto > 0 — ta sama definicja,
+      // którą liczy availabilityOf dla kart produktów.
+      where += ` AND ((stock - COALESCE((SELECT SUM(qty) FROM reservations r
+          WHERE r.ap_code = products.ap_code AND r.source = 'AP' AND r.status = 'aktywna'
+            AND r.expires_at > datetime('now')), 0) - ? > 0)
+        OR EXISTS (SELECT 1 FROM stock_levels sl WHERE sl.ap_code = products.ap_code
+          AND sl.source = 'OWN' AND (sl.qty - sl.reserved) > 0))`;
+      binds.push(s.safetyBuffer);
+    }
+    // Cena sprzedaży jest monotoniczna względem ceny zakupu (jedna
+    // marża i VAT dla całego katalogu), więc sortowanie po cenie
+    // zakupu = sortowanie po cenie sprzedaży. Whitelist — bez SQL
+    // z parametru wprost do zapytania.
+    const orderBy = sort === 'price_asc' ? 'purchase_net_grosze ASC, name'
+      : sort === 'price_desc' ? 'purchase_net_grosze DESC, name' : 'name';
     const total = await db.prepare(`SELECT COUNT(*) AS n FROM products ${where}`).bind(...binds).first();
     const res = await db.prepare(
-      `SELECT * FROM products ${where} ORDER BY name LIMIT ? OFFSET ?`)
+      `SELECT * FROM products ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
       .bind(...binds, limit, (page - 1) * limit).all();
     const resAp = await activeReservations(db, 'AP');
     const resOwn = await activeReservations(db, 'OWN');
@@ -622,6 +756,13 @@ async function handleApi(req, env, url) {
       `SELECT category, COUNT(*) AS n FROM products WHERE active = 1 AND category <> ''
        AND (stock > 0 OR ap_code IN (SELECT ap_code FROM stock_levels WHERE source = 'OWN' AND qty > 0))
        GROUP BY category ORDER BY category`).all();
+    return json({ success: true, data: res.results });
+  }
+  if (path === '/api/brands' && req.method === 'GET') {
+    const res = await db.prepare(
+      `SELECT brand, COUNT(*) AS n FROM products WHERE active = 1 AND brand <> ''
+       AND (stock > 0 OR ap_code IN (SELECT ap_code FROM stock_levels WHERE source = 'OWN' AND qty > 0))
+       GROUP BY brand ORDER BY brand`).all();
     return json({ success: true, data: res.results });
   }
 
@@ -660,11 +801,15 @@ async function handleApi(req, env, url) {
     // realizacji trafia dopiero po zweryfikowanym webhooku.
     const status = payOnline ? 'oczekuje_platnosci' : queueStatus;
     const paymentStatus = payOnline ? 'oczekuje' : 'nie_dotyczy';
+    // Token dostępu klienta do strony statusu: w bazie tylko SHA-256,
+    // sam token zwracamy klientowi raz (odpowiedź + linki Stripe).
+    const accessToken = newAccessToken();
+    const accessTokenHash = await sha256Hex(accessToken);
     const ins = await db.prepare(
-      `INSERT INTO orders (buyer_name, buyer_email, buyer_phone, street, city, postal_code, note, total_grosze, status, payment_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      `INSERT INTO orders (buyer_name, buyer_email, buyer_phone, street, city, postal_code, note, total_grosze, status, payment_status, access_token_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
       .bind(body.buyerName, body.buyerEmail, body.buyerPhone, body.street, body.city,
-        body.postalCode, body.note || '', total, status, paymentStatus).first();
+        body.postalCode, body.note || '', total, status, paymentStatus, accessTokenHash).first();
     for (const l of lines) {
       await db.prepare('INSERT INTO order_items (order_id, ap_code, name, qty, price_grosze) VALUES (?, ?, ?, ?, ?)')
         .bind(ins.id, l.ap_code, l.name, l.qty, l.price_grosze).run();
@@ -684,7 +829,7 @@ async function handleApi(req, env, url) {
     }
     if (payOnline) {
       const session = await createCheckoutSession(env,
-        { id: ins.id, buyer_email: body.buyerEmail }, lines, url.origin).catch(() => null);
+        { id: ins.id, buyer_email: body.buyerEmail, access_token: accessToken }, lines, url.origin).catch(() => null);
       if (!session) {
         await db.prepare("UPDATE orders SET payment_status = 'blad_sesji' WHERE id = ?").bind(ins.id).run();
         await logSecurity(env, 'stripe_session_failed', path);
@@ -697,7 +842,8 @@ async function handleApi(req, env, url) {
         orderId: ins.id, status, payment_status: paymentStatus, checkout_url: session.url,
         total_grosze: total, total_label: formatPln(total),
         reservation_ttl_hours: s.reservationTtlHours,
-        note: 'Zamówienie utworzone. Przekierowujemy do płatności Stripe — zamówienie aktywuje się dopiero po potwierdzeniu płatności przez Stripe (webhook), nie przez sam powrót na stronę.',
+        access_token: accessToken, status_url: `/zamowienie/${ins.id}?t=${accessToken}`,
+        note: 'Zamówienie utworzone. Przekierowujemy do płatności Stripe — zamówienie aktywuje się dopiero po potwierdzeniu płatności przez Stripe (webhook), nie przez sam powrót na stronę. Status sprawdzisz w każdej chwili linkiem statusu (zachowaj go — token pokazujemy tylko raz).',
       } }, 201);
     }
     await outbox(db, env, 'SALDO', 'zamowienie_zlozone', {
@@ -707,10 +853,48 @@ async function handleApi(req, env, url) {
     return json({ success: true, data: {
       orderId: ins.id, status, payment_status: paymentStatus, total_grosze: total, total_label: formatPln(total),
       reservation_ttl_hours: s.reservationTtlHours,
-      note: state.autopartner === 'configured'
+      access_token: accessToken, status_url: `/zamowienie/${ins.id}?t=${accessToken}`,
+      note: (state.autopartner === 'configured'
         ? 'Zamówienie przyjęte; dostępność zarezerwowana miękko do potwierdzenia przez kanał Auto Partner.'
-        : 'Zamówienie przyjęte lokalnie. Kanał Auto Partner nie jest jeszcze skonfigurowany (brak umowy/danych dostępowych) — zamówienie czeka w kolejce i NIE zostało wysłane do AP. Dostępność zarezerwowaliśmy miękko na ' + s.reservationTtlHours + ' h.',
+        : 'Zamówienie przyjęte lokalnie. Kanał Auto Partner nie jest jeszcze skonfigurowany (brak umowy/danych dostępowych) — zamówienie czeka w kolejce i NIE zostało wysłane do AP. Dostępność zarezerwowaliśmy miękko na ' + s.reservationTtlHours + ' h.')
+        + ' Status zamówienia sprawdzisz w każdej chwili linkiem statusu — zachowaj go, token pokazujemy tylko raz.',
     } }, 201);
+  }
+
+  /* ----- status zamówienia dla klienta (token z zamówienia) --------
+   * Jedyny kanał statusu, który realnie istnieje bez konta i bez
+   * poczty: link z tokenem. W bazie wyłącznie SHA-256 tokenu.
+   * Odpowiedź celowo bez adresu i telefonu kupującego. ----- */
+  const mStatus = path.match(/^\/api\/orders\/(\d+)\/status$/);
+  if (mStatus && req.method === 'GET') {
+    const orderId = Number(mStatus[1]);
+    const token = (url.searchParams.get('t') || '').trim();
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+    // Nie rozróżniamy „nie ma zamówienia" od „zły token" (enumeracja).
+    if (!order || !order.access_token_hash || !token
+      || !safeEqual(await sha256Hex(token), String(order.access_token_hash))) {
+      await logSecurity(env, 'order_status_denied', path);
+      return err('ACCESS_DENIED', 'Link statusu jest nieprawidłowy albo zamówienie nie istnieje.', 403);
+    }
+    const items = await db.prepare(
+      'SELECT ap_code, name, qty, price_grosze FROM order_items WHERE order_id = ? ORDER BY id')
+      .bind(orderId).all();
+    const rets = await db.prepare(
+      'SELECT id, kind, reason, status, created_at, received_at FROM returns WHERE order_id = ? ORDER BY id DESC')
+      .bind(orderId).all();
+    const state = integrationState(env);
+    const human = humanOrderStatus(order, state);
+    return json({ success: true, data: {
+      order_id: order.id, created_at: order.created_at,
+      status: order.status, payment_status: order.payment_status || 'nie_dotyczy',
+      status_label: human.label, status_note: human.note,
+      total_grosze: order.total_grosze, total_label: formatPln(order.total_grosze),
+      items: items.results.map((i) => ({ ...i, line_label: formatPln(i.price_grosze * i.qty) })),
+      returns: rets.results.map((r) => ({
+        ...r, status_label: RETURN_STATUS_PL[r.status] || r.status,
+      })),
+      returns_note: 'Adres, na który odsyłasz towar przy zwrocie, właściciel sklepu uzupełni na stronie /zwroty przed startem sprzedaży — jeśli adresu tam jeszcze nie ma, poczekaj z wysyłką i zgłoś zwrot formularzem, a sklep potwierdzi adres.',
+    } });
   }
 
   /* ----- zgłoszenie zwrotu / reklamacji (publiczne) ----- */
@@ -898,6 +1082,63 @@ async function handleApi(req, env, url) {
     if (path === '/api/admin/orders' && req.method === 'GET') {
       const res = await db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 100').all();
       return json({ success: true, data: res.results });
+    }
+    /* Kolejka oczekujących: każde zamówienie, które na coś czeka,
+     * z nazwanym powodem i brakującą integracją. Nic nie ginie pod
+     * ogólnym „w realizacji" — właściciel widzi, czy blokuje klient,
+     * Stripe, czy brak umowy/sekretów Auto Partner. */
+    if (path === '/api/admin/queue' && req.method === 'GET') {
+      const state = integrationState(env);
+      const res = await db.prepare(
+        `SELECT * FROM orders
+         WHERE status IN ('oczekuje_platnosci', 'queued_for_autopartner', 'queued_autopartner_unconfigured')
+            OR payment_status IN ('sesja_wygasla', 'blad_sesji')
+         ORDER BY id ASC LIMIT 200`).all();
+      const queue = [];
+      const counts = {};
+      for (const o of res.results) {
+        const reason = queueReason(o, state);
+        if (!reason) continue;
+        counts[reason.code] = (counts[reason.code] || 0) + 1;
+        queue.push({
+          order_id: o.id, created_at: o.created_at, buyer_email: o.buyer_email,
+          total_grosze: o.total_grosze, total_label: formatPln(o.total_grosze),
+          status: o.status, payment_status: o.payment_status || 'nie_dotyczy',
+          reason_code: reason.code, reason_pl: reason.reason_pl, missing: reason.missing,
+        });
+      }
+      return json({ success: true, data: { queue, counts, total: queue.length } });
+    }
+    /* Eksport księgowy pod SALDO: zamówienia z pozycjami za zakres
+     * dat, CSV (`;`, kwoty w groszach i PLN) albo JSON. Droga ręczna
+     * do księgowości, dopóki outbox nie ma konsumenta z kluczem
+     * SALDO_API_KEY — te same dane, zero atrap. */
+    if (path === '/api/admin/export/orders' && req.method === 'GET') {
+      const from = (url.searchParams.get('from') || '1970-01-01').trim();
+      const to = (url.searchParams.get('to') || '2999-12-31').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        return err('VALIDATION_ERROR', 'Daty w formacie RRRR-MM-DD.', 422);
+      }
+      const ords = await db.prepare(
+        `SELECT * FROM orders WHERE date(created_at) BETWEEN date(?) AND date(?)
+         ORDER BY id ASC LIMIT 5000`).bind(from, to).all();
+      const items = await db.prepare(
+        `SELECT oi.* FROM order_items oi JOIN orders o ON o.id = oi.order_id
+         WHERE date(o.created_at) BETWEEN date(?) AND date(?) ORDER BY oi.id`)
+        .bind(from, to).all();
+      const byOrder = {};
+      for (const it of items.results) (byOrder[it.order_id] = byOrder[it.order_id] || []).push(it);
+      const data = ords.results.map((o) => ({ ...o, items: byOrder[o.id] || [] }));
+      if ((url.searchParams.get('format') || 'csv') === 'json') {
+        return json({ success: true, data: { from, to, orders: data } });
+      }
+      return new Response(ordersExportCsv(data), {
+        status: 200,
+        headers: {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="store-zamowienia-${from}-${to}.csv"`,
+        },
+      });
     }
 
     /* ----- magazyn: przegląd ----- */
@@ -1123,10 +1364,24 @@ async function loadCategories(){
     sel.appendChild(o);
   }
 }
+async function loadBrands(){
+  const r = await fetch('/api/brands');
+  const j = await r.json();
+  const sel = $('#brand');
+  if(!sel || !j.success) return;
+  for(const c of j.data){
+    const o = document.createElement('option');
+    o.value = c.brand; o.textContent = c.brand + ' (' + c.n + ')';
+    sel.appendChild(o);
+  }
+}
 async function loadProducts(){
   const q = encodeURIComponent($('#q').value || '');
   const cat = encodeURIComponent($('#cat') ? $('#cat').value : '');
-  const r = await fetch('/api/products?limit=60&search=' + q + '&category=' + cat);
+  const brand = encodeURIComponent($('#brand') ? $('#brand').value : '');
+  const sort = encodeURIComponent($('#sort') ? $('#sort').value : 'name');
+  const avail = ($('#avail') && $('#avail').checked) ? '1' : '0';
+  const r = await fetch('/api/products?limit=60&search=' + q + '&category=' + cat + '&brand=' + brand + '&sort=' + sort + '&available=' + avail);
   const j = await r.json();
   const box = $('#products'); box.innerHTML = '';
   const feedNote = $('#feed-note');
@@ -1190,7 +1445,15 @@ async function checkout(ev){
   const j = await r.json();
   const msg = $('#order-msg');
   if(j.success && j.data.checkout_url){ cart.length = 0; saveCart(); window.location.href = j.data.checkout_url; return; }
-  if(j.success){ msg.textContent = 'Zamówienie nr ' + j.data.orderId + ' przyjęte (' + j.data.total_label + '). ' + j.data.note; cart.length = 0; saveCart(); }
+  if(j.success){
+    msg.textContent = 'Zamówienie nr ' + j.data.orderId + ' przyjęte (' + j.data.total_label + '). ' + j.data.note;
+    if(j.data.status_url){
+      const a = document.createElement('a');
+      a.href = j.data.status_url; a.textContent = 'Sprawdź status zamówienia nr ' + j.data.orderId;
+      msg.appendChild(document.createElement('br')); msg.appendChild(a);
+    }
+    cart.length = 0; saveCart();
+  }
   else msg.textContent = 'Błąd: ' + j.error.message;
 }
 async function sendChat(ev){
@@ -1203,7 +1466,7 @@ async function sendChat(ev){
   log.appendChild(p); inp.value = '';
 }
 document.addEventListener('DOMContentLoaded', () => {
-  if($('#products')){ loadCategories(); loadProducts(); }
+  if($('#products')){ loadCategories(); loadBrands(); loadProducts(); }
   const qs = new URLSearchParams(location.search);
   const om = $('#order-msg');
   if(om && qs.get('platnosc') === 'powrot') om.textContent = 'Wróciłeś ze strony płatności Stripe. Zamówienie nr ' + (qs.get('zamowienie') || '') + ' aktywuje się po potwierdzeniu płatności przez Stripe (webhook) — sam powrót na stronę niczego nie aktywuje.';
@@ -1251,12 +1514,19 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 `;
 
-function pageShell(title, body) {
+function pageShell(title, body, meta = {}) {
   const idn = IDENTITY_STORE;
+  const desc = meta.description
+    || 'STORE — części samochodowe w modelu dropshippingu Auto Partner: katalog, ceny brutto, dostępność z feedu, zwroty i reklamacje online.';
   return `<!doctype html>
 <html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} — STORE</title>
+<meta name="description" content="${escapeAttr(desc)}">
+<meta property="og:title" content="${escapeAttr(title)} — STORE">
+<meta property="og:description" content="${escapeAttr(desc)}">
+<meta property="og:type" content="${meta.ogType || 'website'}">
+<meta property="og:locale" content="pl_PL">${meta.head || ''}
 <style>
 /* AETHER (przyrost rodzinny 2026-12-16): warstwa wizualna sklepu
  * podniesiona do standardu CORE 0.32.0 — szkło i hairline'y na
@@ -1507,6 +1777,9 @@ function storefrontPage(state) {
 <main>
 <div class="bar"><input id="q" type="search" placeholder="Szukaj części: nazwa, marka, kod AP, EAN…">
 <select id="cat" style="max-width:260px"><option value="">Wszystkie kategorie</option></select>
+<select id="brand" style="max-width:220px"><option value="">Wszystkie marki</option></select>
+<select id="sort" style="max-width:220px"><option value="name">Sortuj: nazwa</option><option value="price_asc">Cena: od najniższej</option><option value="price_desc">Cena: od najwyższej</option></select>
+<label class="mut" style="display:flex;align-items:center;gap:6px"><input id="avail" type="checkbox" style="width:auto"> Tylko dostępne</label>
 <button id="search-btn">Szukaj</button></div>
 <p id="feed-note" class="mut"></p>
 <div id="products" class="grid"></div>
@@ -1558,7 +1831,22 @@ ${chatHtml()}
 ${footerHtml()}
 <script>${PRODUCT_JS}</script>
 <script>${CLIENT_JS}</script>`;
-  return pageShell(p.name, body);
+  const ld = {
+    '@context': 'https://schema.org', '@type': 'Product',
+    name: p.name, sku: p.ap_code,
+    ...(p.brand ? { brand: { '@type': 'Brand', name: p.brand } } : {}),
+    ...(p.ean ? { gtin13: p.ean } : {}),
+    offers: {
+      '@type': 'Offer', priceCurrency: 'PLN',
+      price: (Number(p.price_grosze) / 100).toFixed(2),
+      availability: av.available > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+    },
+  };
+  return pageShell(p.name, body, {
+    ogType: 'product',
+    description: `${p.name}${p.brand ? ' (' + p.brand + ')' : ''} — cena brutto ${p.price_label}, dostępność: ${av.available} szt. STORE, dropshipping Auto Partner.`,
+    head: `\n<script type="application/ld+json">${JSON.stringify(ld)}</script>`,
+  });
 }
 
 function escapeHtml(s) {
@@ -1612,6 +1900,48 @@ ${footerHtml()}
   return pageShell('Zgłoś zwrot', body);
 }
 
+/* Strona statusu zamówienia: SSR po tokenie z linku. Bez tokenu
+ * (albo przy złym) ten sam formularz z uczciwym komunikatem — nie
+ * rozróżniamy „nie ma zamówienia" od „zły token". Zamówienia sprzed
+ * przyrostu 0.7.0 nie mają hasha tokenu: strona mówi to wprost. */
+function orderStatusPage(orderId, data, opts = {}) {
+  const payNote = opts.platnosc === 'powrot'
+    ? '<p class="szkielet">Wróciłeś ze strony płatności Stripe. Zamówienie aktywuje się po potwierdzeniu płatności przez Stripe (webhook) — sam powrót na stronę niczego nie aktywuje. Odśwież tę stronę za chwilę, żeby zobaczyć aktualny status.</p>'
+    : opts.platnosc === 'anulowana'
+      ? '<p class="szkielet">Płatność została anulowana — zamówienie nie jest opłacone.</p>' : '';
+  let inner;
+  if (!data) {
+    inner = `<p class="mut">${escapeHtml(opts.message || 'Podaj token z podsumowania zamówienia, żeby zobaczyć jego status. Token pokazaliśmy raz — w komunikacie po złożeniu zamówienia i w linku powrotu z płatności.')}</p>
+<form method="get" action="/zamowienie/${orderId}">
+<div class="row"><input name="t" placeholder="Token statusu zamówienia" required><span></span></div>
+<button type="submit">Pokaż status</button></form>`;
+  } else {
+    const rows = data.items.map((i) => `<tr><td>${escapeHtml(i.name)}<br><span class="mut">${escapeHtml(i.ap_code)}</span></td><td>${i.qty} szt.</td><td>${escapeHtml(i.line_label)}</td></tr>`).join('');
+    const rets = data.returns.length
+      ? '<h3>Twoje zgłoszenia zwrotu / reklamacji</h3><table><tr><th>Nr</th><th>Rodzaj</th><th>Status</th><th>Data</th></tr>'
+        + data.returns.map((r) => `<tr><td>#${r.id}</td><td>${escapeHtml(r.kind)}</td><td>${escapeHtml(r.status_label)}</td><td>${escapeHtml(r.created_at)}</td></tr>`).join('') + '</table>'
+        + `<p class="mut">${escapeHtml(data.returns_note)}</p>`
+      : '<p class="mut">Brak zgłoszeń zwrotu do tego zamówienia. Zwrot lub reklamację zgłosisz na stronie <a href="/zwrot">Zgłoś zwrot</a>.</p>';
+    inner = `${payNote}
+<p><span class="st st-ok">${escapeHtml(data.status_label)}</span></p>
+${data.status_note ? `<p>${escapeHtml(data.status_note)}</p>` : ''}
+<table>
+<tr><th>Numer zamówienia</th><td>#${data.order_id}</td></tr>
+<tr><th>Data</th><td>${escapeHtml(data.created_at)}</td></tr>
+<tr><th>Status płatności</th><td>${escapeHtml(data.payment_status)}</td></tr>
+<tr><th>Suma brutto</th><td class="price">${escapeHtml(data.total_label)}</td></tr>
+</table>
+<h3>Pozycje</h3>
+<table><tr><th>Produkt</th><th>Ilość</th><th>Wartość</th></tr>${rows}</table>
+${rets}
+<p class="mut">Zachowaj adres tej strony — to Twój link do statusu tego zamówienia.</p>`;
+  }
+  const body = `${headerHtml()}
+<main><section class="panel" style="margin-top:0"><h2 style="margin-top:0">Status zamówienia #${orderId}</h2>${inner}</section></main>
+${footerHtml()}`;
+  return pageShell(`Status zamówienia #${orderId}`, body);
+}
+
 function adminPage() {
   const body = `
 <header><span class="logo">${IDENTITY_STORE.icon}</span><div><h1>STORE — panel właściciela</h1>
@@ -1644,6 +1974,12 @@ function adminPage() {
 <p id="wh-msg" class="mut"></p>
 <h3>Księga zdarzeń stanów (ostatnie)</h3><pre id="events" class="mut">—</pre>
 <h3>Kolejka zdarzeń do SALDO / CORE</h3><pre id="outbox" class="mut">—</pre></section>
+<section class="panel"><h2>Kolejka oczekujących (z powodami)</h2>
+<p class="mut">Zamówienia, które na coś czekają — każde z nazwanym powodem i brakującą integracją. Pusty powód nie istnieje: jeśli kolejka jest pusta, nic nie czeka.</p>
+<div id="queue" class="mut">—</div>
+<h3>Eksport księgowy pod SALDO</h3>
+<div class="bar"><input id="exp-from" type="date"><input id="exp-to" type="date"><button id="exp-csv">Pobierz CSV</button><button id="exp-json" class="ghost">Pobierz JSON</button></div>
+<p id="exp-msg" class="mut"></p></section>
 <section class="panel"><h2>Ostatnie zamówienia</h2><pre id="orders" class="mut">—</pre></section>
 </main>
 <script>
@@ -1658,6 +1994,17 @@ async function load(){
   document.querySelector('#vat').value = j.data.settings.vatPct;
   const jo = await J('/api/admin/orders', { headers: H() });
   if(jo.success) document.querySelector('#orders').textContent = JSON.stringify(jo.data, null, 2);
+  const jq = await J('/api/admin/queue', { headers: H() });
+  if(jq.success){
+    const q = jq.data;
+    let html = '<p>Razem oczekujących: ' + q.total + '</p>';
+    if(q.queue.length){
+      html += '<table><tr><th>Zam.</th><th>Data</th><th>Suma</th><th>Status</th><th>Powód oczekiwania</th><th>Brakuje</th></tr>';
+      for(const o of q.queue) html += '<tr><td>#' + o.order_id + '</td><td>' + o.created_at + '</td><td>' + o.total_label + '</td><td>' + o.status + ' / ' + o.payment_status + '</td><td>' + o.reason_pl + '</td><td>' + (o.missing.join(', ') || '—') + '</td></tr>';
+      html += '</table>';
+    }
+    document.querySelector('#queue').innerHTML = html;
+  }
   const jr = await J('/api/admin/reconciliation', { headers: H() });
   document.querySelector('#recon').textContent = jr.success && jr.data ? JSON.stringify(jr.data, null, 2) : 'Brak importów.';
   const jw = await J('/api/admin/warehouse', { headers: H() });
@@ -1707,6 +2054,25 @@ document.querySelector('#receive').onclick = async () => {
   document.querySelector('#wh-msg').textContent = j.success ? ('Przyjęto. Dokument ' + j.data.docNumber + '.') : ('Błąd: ' + j.error.message);
   if(j.success) load();
 };
+async function downloadExport(format){
+  const from = document.querySelector('#exp-from').value;
+  const to = document.querySelector('#exp-to').value;
+  const qs = new URLSearchParams({ format });
+  if(from) qs.set('from', from);
+  if(to) qs.set('to', to);
+  const r = await fetch('/api/admin/export/orders?' + qs.toString(), { headers: H() });
+  const msg = document.querySelector('#exp-msg');
+  if(!r.ok){ const j = await r.json().catch(() => null); msg.textContent = 'Błąd eksportu: ' + ((j && j.error && j.error.message) || r.status); return; }
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'store-zamowienia.' + (format === 'json' ? 'json' : 'csv');
+  a.click();
+  URL.revokeObjectURL(a.href);
+  msg.textContent = 'Eksport pobrany (' + format.toUpperCase() + ').';
+}
+document.querySelector('#exp-csv').onclick = () => downloadExport('csv');
+document.querySelector('#exp-json').onclick = () => downloadExport('json');
 document.querySelector('#decide').onclick = async () => {
   const ret = document.querySelector('#dc-ret').value;
   const j = await J('/api/admin/returns/' + ret + '/decide', { method: 'POST', headers: H(), body: JSON.stringify({ item_id: Number(document.querySelector('#dc-item').value), decision: document.querySelector('#dc-dec').value }) });
@@ -1743,6 +2109,56 @@ async function handleFetch(req, env) {
         const av = availabilityOf(p, s, resAp, resOwn, ownMap, Date.now());
         return new Response(productPage({ ...p, ...publicProduct(p, s, av) }), {
           headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      const mOrderPage = url.pathname.match(/^\/zamowienie\/(\d+)$/);
+      if (mOrderPage && req.method === 'GET') {
+        const db = env.DB;
+        const orderId = Number(mOrderPage[1]);
+        const token = (url.searchParams.get('t') || '').trim();
+        let data = null;
+        let message = null;
+        const order = await db.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+        if (!order) {
+          message = 'Nie ma zamówienia o tym numerze albo link statusu jest nieprawidłowy.';
+        } else if (!order.access_token_hash) {
+          message = 'To zamówienie powstało przed wprowadzeniem linków statusu — sklep nie wygenerował dla niego tokenu. Skontaktuj się ze sklepem, podając numer zamówienia.';
+        } else if (token && safeEqual(await sha256Hex(token), String(order.access_token_hash))) {
+          const items = await db.prepare(
+            'SELECT ap_code, name, qty, price_grosze FROM order_items WHERE order_id = ? ORDER BY id')
+            .bind(orderId).all();
+          const rets = await db.prepare(
+            'SELECT id, kind, reason, status, created_at, received_at FROM returns WHERE order_id = ? ORDER BY id DESC')
+            .bind(orderId).all();
+          const human = humanOrderStatus(order, integrationState(env));
+          data = {
+            order_id: order.id, created_at: order.created_at,
+            payment_status: order.payment_status || 'nie_dotyczy',
+            status_label: human.label, status_note: human.note,
+            total_label: formatPln(order.total_grosze),
+            items: items.results.map((i) => ({ ...i, line_label: formatPln(i.price_grosze * i.qty) })),
+            returns: rets.results.map((r) => ({ ...r, status_label: RETURN_STATUS_PL[r.status] || r.status })),
+            returns_note: 'Adres, na który odsyłasz towar przy zwrocie, właściciel sklepu uzupełni na stronie /zwroty przed startem sprzedaży — jeśli adresu tam jeszcze nie ma, poczekaj z wysyłką i zgłoś zwrot formularzem, a sklep potwierdzi adres.',
+          };
+        } else if (token) {
+          message = 'Token nie pasuje do tego zamówienia. Sprawdź, czy kopiujesz cały link statusu z podsumowania zamówienia.';
+        }
+        return new Response(orderStatusPage(orderId, data, {
+          message, platnosc: url.searchParams.get('platnosc') || '',
+        }), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (url.pathname === '/robots.txt') {
+        const body = `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nSitemap: ${url.origin}/sitemap.xml\n`;
+        return new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      }
+      if (url.pathname === '/sitemap.xml') {
+        const db = env.DB;
+        const prods = await db.prepare(
+          'SELECT ap_code, updated_at FROM products WHERE active = 1 ORDER BY ap_code LIMIT 1000').all();
+        const statics = ['', '/regulamin', '/wysylka', '/zwroty', '/zwrot'];
+        const urls = statics.map((p) => `  <url><loc>${url.origin}${p || '/'}</loc></url>`)
+          .concat(prods.results.map((p) => `  <url><loc>${url.origin}/produkt/${encodeURIComponent(p.ap_code)}</loc>${p.updated_at ? `<lastmod>${String(p.updated_at).slice(0, 10)}</lastmod>` : ''}</url>`));
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
+        return new Response(xml, { headers: { 'content-type': 'application/xml; charset=utf-8' } });
       }
       if (url.pathname === '/regulamin') return new Response(infoPage('regulamin'), { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (url.pathname === '/wysylka') return new Response(infoPage('wysylka'), { headers: { 'content-type': 'text/html; charset=utf-8' } });

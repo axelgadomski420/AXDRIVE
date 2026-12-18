@@ -3,7 +3,7 @@
   "health": {
     "ok": true,
     "app": "store",
-    "version": "0.6.0-store-produkcja",
+    "version": "0.7.0-store-klient",
     "integration": {
       "autopartner": "autopartner_unconfigured",
       "autopartner_note": "Brak umowy/danych dost\u0119powych Auto Partner \u2014 zam\u00f3wienia s\u0105 kolejkowane lokalnie, nic nie jest wysy\u0142ane do AP.",

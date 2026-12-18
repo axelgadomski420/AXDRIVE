@@ -1,0 +1,10 @@
+{
+  "run_id": "20261218T045829Z",
+  "mode": "deploy",
+  "started_at": "2026-12-18T04:58:29Z",
+  "migrations_applied": [],
+  "verify": [],
+  "result": "conflict_parallel_deploy",
+  "finished_at": "2026-12-18T04:58:29Z",
+  "duration_s": 0.0
+}

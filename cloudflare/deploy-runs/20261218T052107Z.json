@@ -1,0 +1,25 @@
+{
+  "run_id": "20261218T052107Z",
+  "mode": "deploy",
+  "started_at": "2026-12-18T05:21:07Z",
+  "migrations_applied": [],
+  "verify": [],
+  "preflight": {
+    "git_dirty_tracked": [],
+    "git_untracked_count": 1,
+    "tests": "exit=0, pass=29, fail=0",
+    "secret_hits": [],
+    "versions": {
+      "worker.js": "0.6.0-store-produkcja",
+      "wrangler.toml": "0.6.0-store-produkcja",
+      "deploy_via_connector.py": "0.6.0-store-produkcja",
+      "package.json": "0.6.0"
+    },
+    "version": "0.6.0-store-produkcja",
+    "fingerprint": "aef3bc666ddb92fc9a63294a69c2c90bf1c6e8f51ab37b84a4ff54d829402a82"
+  },
+  "version": "0.6.0-store-produkcja",
+  "fingerprint": "aef3bc666ddb92fc9a63294a69c2c90bf1c6e8f51ab37b84a4ff54d829402a82",
+  "finished_at": "2026-12-18T05:35:09Z",
+  "duration_s": 842.0
+}
