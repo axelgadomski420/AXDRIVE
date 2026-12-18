@@ -1,0 +1,17 @@
+{
+  "d1": "460f5619-62a2-43d3-a7ea-7f214a0661f0",
+  "health": {
+    "ok": true,
+    "app": "store",
+    "version": "0.6.0-store-produkcja",
+    "integration": {
+      "autopartner": "autopartner_unconfigured",
+      "autopartner_note": "Brak umowy/danych dost\u0119powych Auto Partner \u2014 zam\u00f3wienia s\u0105 kolejkowane lokalnie, nic nie jest wysy\u0142ane do AP.",
+      "core": "core_unconfigured",
+      "saldo": "saldo_unconfigured",
+      "admin": "admin_unconfigured",
+      "payments": "stripe_unconfigured",
+      "payments_note": "Brak klucza Stripe \u2014 zam\u00f3wienia przyjmowane lokalnie bez p\u0142atno\u015bci online (p\u0142atno\u015b\u0107 do uzgodnienia ze sklepem)."
+    }
+  }
+}

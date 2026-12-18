@@ -1,0 +1,27 @@
+name = "axdrive" # nazwa techniczna Workera; marka sklepu: Częstuj (czestuj.pl)
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Wartości ID uzupełnia skrypt deployu po utworzeniu zasobów.
+[[d1_databases]]
+binding = "DB"
+database_name = "axdrive" # nazwa techniczna Workera; marka sklepu: Częstuj (czestuj.pl)
+database_id = "460f5619-62a2-43d3-a7ea-7f214a0661f0"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "axdrive-files"
+
+[vars]
+APP_VERSION = "0.6.0-store-produkcja"
+
+# Sekrety (ustawia właściciel przez panel Cloudflare, nigdy w repo):
+#   ADMIN_TOKEN         — dostęp do panelu właściciela
+#   AP_CLIENT_NO        — numer klienta Auto Partner (po umowie)
+#   AP_CLIENT_PASSWORD  — hasło klienta Auto Partner
+#   AP_WS_PASSWORD      — hasło webservice Auto Partner
+#   CORE_API_KEY        — klucz aplikacji STORE w CORE Brain API
+#   SALDO_API_KEY       — klucz aplikacji STORE w SALDO (zdarzenia outbox)
+#   STRIPE_SECRET_KEY   — klucz API Stripe (Checkout)
+#   STRIPE_WEBHOOK_SECRET — sekret podpisu webhooka Stripe (aktywacja zamówień)
